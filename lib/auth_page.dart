@@ -1,3 +1,4 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -41,6 +42,8 @@ class _AuthPageState extends State<AuthPage> with TickerProviderStateMixin {
   final _passCtrl = TextEditingController();
 
   final _nameCtrl = TextEditingController();
+
+final supabase = Supabase.instance.client;
 
   @override
   void initState() {
