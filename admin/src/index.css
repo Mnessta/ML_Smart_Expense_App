@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #29243b;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  @apply min-h-screen bg-gradient-to-br from-violet-50 via-[#fcfbff] to-fuchsia-50 text-slate-700;
+}
+
+button, input, textarea, select { font: inherit; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid #8b5cf6;
+  outline-offset: 2px;
+}
+
+.nav-icon {
+  @apply relative grid h-10 w-10 shrink-0 place-items-center rounded-2xl text-slate-500 transition hover:bg-violet-100 hover:text-violet-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-500 md:h-11 md:w-11;
+}
+.nav-icon-active { @apply bg-violet-500 text-white shadow-md shadow-violet-200 hover:bg-violet-600 hover:text-white; }
+.nav-tooltip {
+  @apply pointer-events-none absolute left-full top-1/2 z-50 ml-3 -translate-y-1/2 whitespace-nowrap rounded-xl bg-slate-800 px-3 py-2 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity;
+}
+.nav-icon:hover .nav-tooltip, .nav-icon:focus-visible .nav-tooltip { @apply opacity-100; }
+.sidebar-shell { box-shadow: 0 0 40px rgba(89, 70, 141, .06); }
+.surface-card { transition: box-shadow .2s ease; }
+.surface-card:hover { box-shadow: 0 16px 42px rgba(89, 70, 141, .1); }
+.input-control {
+  @apply mt-2 w-full rounded-2xl border border-violet-100 bg-white/90 px-4 py-3 text-sm text-ink placeholder:text-slate-400 focus:border-violet-400 focus:outline-none focus:ring-4 focus:ring-violet-100;
+}
+.form-label { @apply block text-sm font-medium text-slate-700; }
+.button-primary { @apply inline-flex items-center justify-center gap-2 rounded-2xl bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-500; }
+.button-secondary { @apply inline-flex items-center justify-center gap-2 rounded-2xl border border-violet-100 bg-white/80 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-violet-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-500; }
+
+@media (max-width: 767px) {
+  .nav-tooltip { display: none; }
+}

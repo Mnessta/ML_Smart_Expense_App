@@ -47,6 +47,10 @@ app.*.map.json
 # Environment variables
 .env
 !.env.example
+/admin/.env.local
+/admin/.env.*.local
+/admin/node_modules/
+/admin/dist/
 
 # Local OTP setup generator output (may contain secrets)
 scripts/_generated/
