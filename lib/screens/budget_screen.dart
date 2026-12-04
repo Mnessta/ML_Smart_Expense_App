@@ -909,7 +909,14 @@ class _AddBudgetDialogState extends State<_AddBudgetDialog> {
               controller: _limit,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(labelText: 'Budget Limit (${currencyProvider.code})'),
-              validator: (String? v) => (double.tryParse(v ?? '') == null) ? 'Enter valid number' : null,
+              validator: (String? v) {
+                final double? limit = double.tryParse(v?.trim() ?? '');
+                if (limit == null) return 'Enter valid number';
+                if (!limit.isFinite || limit <= 0) {
+                  return 'Budget limit must be a finite number greater than 0';
+                }
+                return null;
+              },
             ),
           ],
         ),

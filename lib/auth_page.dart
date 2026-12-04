@@ -116,7 +116,7 @@ class _AuthPageState extends State<AuthPage> with TickerProviderStateMixin {
           });
         }
       }
-    } catch (e) {
+    } catch (_) {
       // Silently fail if credentials can't be loaded
     }
   }
@@ -247,22 +247,21 @@ class _AuthPageState extends State<AuthPage> with TickerProviderStateMixin {
 
     setState(() => _loading = true);
     try {
-      await AuthService().requestPasswordResetOtp(email);
+      final String message = await AuthService().requestPasswordResetOtp(email);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('A 6-digit reset code was sent to $email.'),
-          duration: const Duration(seconds: 5),
-        ),
+        SnackBar(content: Text(message), duration: const Duration(seconds: 5)),
       );
       context.go(
         '${AppRoutes.resetPassword}?email=${Uri.encodeComponent(email)}&mode=otp',
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Could not send reset email: ${e.toString()}'),
+          content: const Text(
+            'Could not start the reset request. Please try again later.',
+          ),
           duration: const Duration(seconds: 4),
         ),
       );

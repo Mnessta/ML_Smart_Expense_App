@@ -10,6 +10,27 @@ A separate React/Vite admin application for the ML Smart Expense Track Supabase 
 
 ## Supabase setup
 
+Before changing an existing project, take a Supabase backup/export and review the legacy rows. Do not assign owners to `finance` rows with a null `user_id` unless you can verify ownership from an independent source. The migration preserves those rows and gives admins read access; it does not expose them to ordinary users.
+
+Use read-only preflight queries to identify data that needs review:
+
+```sql
+select count(*) as finance_rows_without_owner
+from public.finance
+where user_id is null;
+
+select count(*) as invalid_expenses
+from public.expenses
+where amount <= 0 or amount > 999999999;
+
+select count(*) as invalid_budgets
+from public.budgets
+where limit_amount <= 0
+   or limit_amount::text in ('NaN', 'Infinity', '-Infinity');
+```
+
+The migration installs amount/limit checks as `NOT VALID` on existing tables. This preserves current records while enforcing the rules on new or changed rows. Review and reconcile any pre-existing invalid values before validating those constraints.
+
 1. In Supabase **SQL Editor**, run [`../supabase/admin_setup.sql`](../supabase/admin_setup.sql).
 2. Create the first admin only after that account has signed up. Run the bootstrap insert at the bottom of the SQL file after replacing the email with the exact account email:
 
@@ -20,8 +41,9 @@ A separate React/Vite admin application for the ML Smart Expense Track Supabase 
    on conflict (user_id) do nothing;
    ```
 
-3. This migration adds the `flagged` expense field, administrator RPCs, and admin-only read policies. It also removes all existing `finance` policies and replaces them with owner-scoped policies and admin read access.
+3. This migration adds the `flagged` expense field, administrator RPCs, admin-only read policies, server-side value checks, and OTP attempt/request limits. It also removes all existing `finance` policies and replaces them with owner-scoped policies and admin read access.
 4. Existing finance rows are preserved. Rows whose `user_id` is `NULL` remain inaccessible to ordinary signed-in users; the migration does not guess their owner. The old global `id` primary key is replaced by a unique `(user_id, id)` index for owned rows, so each account can keep using `id = 1`. Flutter's current finance restore query is filtered to `id = 1`; with RLS it sees at most its own row. New finance rows must set `user_id` to the authenticated user's UUID.
+5. The custom password-reset OTP flow now returns a non-enumerating response, limits requests to three per account per hour, and invalidates a code after five incorrect attempts. Set the Supabase Auth password minimum to 12 characters as well, so native recovery/API paths enforce the same policy.
 
 ## Run locally
 

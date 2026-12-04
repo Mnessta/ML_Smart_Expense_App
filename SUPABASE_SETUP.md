@@ -122,11 +122,11 @@ Run your app and:
 
 ## Password reset OTP email (optional)
 
-The app can email a 6-digit reset code using a Supabase Edge Function and Resend.
+The app emails a 6-digit reset code using a Supabase Edge Function and Resend. The custom OTP reset endpoint validates and consumes the code on the server, then updates the password through Supabase Auth Admin API.
 
-1. Run `supabase_schema.sql` (includes `password_resets` and RPCs).
+1. For a new project, run `supabase_schema.sql`. For an existing project, take a database backup/export, then run `supabase/admin_setup.sql` to install the hardened OTP and owner-scoped policies.
 2. Enable the **pg_net** extension (Dashboard → **Database** → **Extensions**).
-3. Deploy the function and set secrets: see `supabase/functions/send-password-reset-otp/README.md`.
+3. Configure and deploy the mail function as described in [`send-password-reset-otp/README.md`](supabase/functions/send-password-reset-otp/README.md). It uses the private internal secret and Resend credentials.
 4. In the SQL Editor, store the function URL and shared secret in Vault (same secret as `INTERNAL_OTP_MAIL_SECRET`):
 
    ```sql
@@ -134,7 +134,10 @@ The app can email a 6-digit reset code using a Supabase Edge Function and Resend
    select vault.create_secret('your-long-random-string', 'otp_mail_internal_secret');
    ```
 
-5. Re-run the `create or replace function public.request_password_reset_otp` block from `supabase_schema.sql` if you already applied an older version without email.
+5. Deploy the password update function with JWT verification enabled: [`reset-password-with-otp/README.md`](supabase/functions/reset-password-with-otp/README.md). Supabase supplies `SUPABASE_SERVICE_ROLE_KEY` to the server function; never copy it into app configuration.
+6. Set the Supabase Auth minimum password length to 12 in the project dashboard. The recovery-link flow remains available through Supabase Auth.
+
+The UI says “If an account exists for this email, a reset code will be sent.” This is intentionally not a delivery confirmation. Email sending is queued asynchronously; check `password_resets.delivery_request_id`, `net._http_response`, and the mail function logs for delivery failures. If the password update function claims a code but Auth Admin fails, the user must request a new code.
 
 **If the email still shows a reset link:** `otp_mail_edge_url` must be **`https://YOUR_REF.supabase.co/functions/v1/send-password-reset-otp`**, not any `/auth/v1/` URL. The latter triggers Supabase’s built-in link email.
 

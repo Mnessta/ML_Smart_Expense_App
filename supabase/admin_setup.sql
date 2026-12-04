@@ -38,6 +38,32 @@ alter table public.expenses alter column flagged set not null;
 alter table public.expenses
   add column if not exists updated_at timestamptz default now();
 
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.expenses'::regclass
+      and conname = 'expenses_amount_range_check'
+  ) then
+    alter table public.expenses
+      add constraint expenses_amount_range_check
+      check (amount > 0 and amount <= 999999999) not valid;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.budgets'::regclass
+      and conname = 'budgets_limit_positive_check'
+  ) then
+    alter table public.budgets
+      add constraint budgets_limit_positive_check
+      check (
+        limit_amount > 0
+        and limit_amount::text not in ('NaN', 'Infinity', '-Infinity')
+      ) not valid;
+  end if;
+end;
+$$;
+
 drop policy if exists "Admins read expenses" on public.expenses;
 create policy "Admins read expenses"
   on public.expenses for select to authenticated
@@ -87,9 +113,25 @@ create policy "Users can update own finance"
   on public.finance for update to authenticated
   using (user_id = (select auth.uid()))
   with check (user_id = (select auth.uid()));
+create policy "Users can delete own finance"
+  on public.finance for delete to authenticated
+  using (user_id = (select auth.uid()));
 create policy "Admins can read finance"
   on public.finance for select to authenticated
   using (public.is_admin());
+
+alter table public.password_resets
+  add column if not exists attempt_count integer not null default 0;
+update public.password_resets
+  set attempt_count = 0
+  where attempt_count is null;
+alter table public.password_resets
+  alter column attempt_count set default 0,
+  alter column attempt_count set not null;
+alter table public.password_resets
+  add column if not exists delivery_request_id bigint;
+create index if not exists idx_password_resets_email_created_at
+  on public.password_resets(email, created_at desc);
 
 create table if not exists public.admin_user_flags (
   user_id uuid primary key references auth.users(id) on delete cascade,
@@ -546,6 +588,218 @@ begin
 end;
 $$;
 
+create or replace function public.request_password_reset_otp(p_email text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, extensions, public, auth, pg_temp
+as $$
+declare
+  v_otp text;
+  v_random_bytes bytea;
+  v_edge_url text;
+  v_internal_secret text;
+  v_user_id uuid;
+  v_recent_requests integer;
+  v_reset_id uuid;
+  v_delivery_request_id bigint;
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_message constant text := 'If an account exists for that email, a reset code will be sent.';
+begin
+  if v_email = '' then
+    return jsonb_build_object('success', true, 'message', v_message);
+  end if;
+
+  begin
+    select ds.decrypted_secret into v_edge_url
+    from vault.decrypted_secrets ds
+    where ds.name = 'otp_mail_edge_url'
+    limit 1;
+
+    select ds.decrypted_secret into v_internal_secret
+    from vault.decrypted_secrets ds
+    where ds.name = 'otp_mail_internal_secret'
+    limit 1;
+
+    if v_edge_url is null
+       or length(btrim(v_edge_url)) = 0
+       or v_internal_secret is null
+       or length(btrim(v_internal_secret)) = 0
+       or position('/auth/v1/' in lower(btrim(v_edge_url))) > 0
+       or position('/functions/v1/' in lower(btrim(v_edge_url))) = 0 then
+      raise exception 'OTP email delivery is not configured.';
+    end if;
+  exception
+    when undefined_table or undefined_function then
+      raise exception 'Password reset is temporarily unavailable. Please try again later.';
+  end;
+
+  select u.id into v_user_id
+  from auth.users u
+  where lower(u.email) = v_email
+  limit 1
+  for update;
+
+  if v_user_id is null then
+    return jsonb_build_object('success', true, 'message', v_message);
+  end if;
+
+  select count(*) into v_recent_requests
+  from public.password_resets r
+  where r.email = v_email
+    and r.created_at >= now() - interval '1 hour';
+
+  if v_recent_requests >= 3 then
+    return jsonb_build_object('success', true, 'message', v_message);
+  end if;
+
+  v_random_bytes := gen_random_bytes(4);
+  v_otp := lpad((
+    (
+      get_byte(v_random_bytes, 0)::bigint * 16777216
+      + get_byte(v_random_bytes, 1)::bigint * 65536
+      + get_byte(v_random_bytes, 2)::bigint * 256
+      + get_byte(v_random_bytes, 3)::bigint
+    ) % 1000000
+  )::text, 6, '0');
+
+  update public.password_resets
+    set used = true
+    where email = v_email and used = false;
+
+  insert into public.password_resets (email, otp_hash, expires_at, used)
+  values (
+    v_email,
+    crypt(v_otp, gen_salt('bf', 12)),
+    now() + interval '10 minutes',
+    false
+  )
+  returning id into v_reset_id;
+
+  begin
+    v_delivery_request_id := net.http_post(
+      url := btrim(v_edge_url),
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'x-internal-secret', btrim(v_internal_secret)
+      ),
+      body := jsonb_build_object('email', v_email, 'otp', v_otp)
+    );
+    if v_delivery_request_id is null then
+      raise exception 'OTP email could not be queued.';
+    end if;
+    update public.password_resets
+      set delivery_request_id = v_delivery_request_id
+      where id = v_reset_id;
+  exception
+    when undefined_table or undefined_function then
+      raise exception 'Password reset is temporarily unavailable. Please try again later.';
+  end;
+
+  return jsonb_build_object('success', true, 'message', v_message);
+end;
+$$;
+
+create or replace function public.verify_password_reset_otp(p_email text, p_otp text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, extensions, public, auth, pg_temp
+as $$
+declare
+  v_row public.password_resets%rowtype;
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_attempt_count integer;
+  v_message constant text := 'Invalid or expired reset code.';
+begin
+  select *
+  into v_row
+  from public.password_resets
+  where email = v_email and used = false
+  order by created_at desc, id desc
+  limit 1
+  for update;
+
+  if not found then
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  end if;
+
+  if v_row.expires_at <= now() or v_row.attempt_count >= 5 then
+    update public.password_resets set used = true where id = v_row.id;
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  end if;
+
+  if p_otp is null
+     or p_otp !~ '^[0-9]{6}$'
+     or crypt(p_otp, v_row.otp_hash) <> v_row.otp_hash then
+    v_attempt_count := v_row.attempt_count + 1;
+    update public.password_resets
+      set attempt_count = v_attempt_count,
+          used = (v_attempt_count >= 5)
+      where id = v_row.id;
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  end if;
+
+  return jsonb_build_object('success', true, 'verified', true);
+end;
+$$;
+
+drop function if exists public.reset_password_with_otp(text, text, text);
+
+create or replace function public.claim_password_reset_otp(
+  p_email text,
+  p_otp text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = pg_catalog, extensions, public, auth, pg_temp
+as $$
+declare
+  v_row public.password_resets%rowtype;
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_attempt_count integer;
+  v_user_id uuid;
+begin
+  select *
+  into v_row
+  from public.password_resets
+  where email = v_email and used = false
+  order by created_at desc, id desc
+  limit 1
+  for update;
+
+  if not found then
+    return null;
+  end if;
+
+  if v_row.expires_at <= now() or v_row.attempt_count >= 5 then
+    update public.password_resets set used = true where id = v_row.id;
+    return null;
+  end if;
+
+  if p_otp is null
+     or p_otp !~ '^[0-9]{6}$'
+     or crypt(p_otp, v_row.otp_hash) <> v_row.otp_hash then
+    v_attempt_count := v_row.attempt_count + 1;
+    update public.password_resets
+      set attempt_count = v_attempt_count,
+          used = (v_attempt_count >= 5)
+      where id = v_row.id;
+    return null;
+  end if;
+
+  update public.password_resets set used = true where id = v_row.id;
+
+  select u.id into v_user_id
+  from auth.users u
+  where lower(u.email) = v_email
+  limit 1;
+
+  return v_user_id;
+end;
+$$;
+
 revoke all on function public.add_admin(text) from public, anon;
 revoke all on function public.admin_users(integer, integer, text) from public, anon;
 revoke all on function public.admin_user_count(text) from public, anon;
@@ -560,6 +814,9 @@ revoke all on function public.admin_member_budgets(uuid) from public, anon;
 revoke all on function public.admin_budgets_page(integer, integer, text) from public, anon;
 revoke all on function public.admin_list(integer, integer) from public, anon;
 revoke all on function public.admin_set_user_flag(uuid, boolean) from public, anon;
+revoke all on function public.request_password_reset_otp(text) from public, anon, authenticated;
+revoke all on function public.verify_password_reset_otp(text, text) from public, anon, authenticated;
+revoke all on function public.claim_password_reset_otp(text, text) from public, anon, authenticated;
 
 grant execute on function public.add_admin(text) to authenticated;
 grant execute on function public.admin_users(integer, integer, text) to authenticated;
@@ -575,6 +832,9 @@ grant execute on function public.admin_member_budgets(uuid) to authenticated;
 grant execute on function public.admin_budgets_page(integer, integer, text) to authenticated;
 grant execute on function public.admin_list(integer, integer) to authenticated;
 grant execute on function public.admin_set_user_flag(uuid, boolean) to authenticated;
+grant execute on function public.request_password_reset_otp(text) to anon, authenticated;
+grant execute on function public.verify_password_reset_otp(text, text) to anon, authenticated;
+grant execute on function public.claim_password_reset_otp(text, text) to service_role;
 
 -- First administrator bootstrap, run once after a user has signed up:
 -- insert into public.admins (user_id)

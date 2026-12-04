@@ -29,6 +29,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   bool _otpVerified = false;
   bool _isOtpFlow = false;
   String? _verifiedOtp;
+  String? _otpRequestedEmail;
 
   @override
   void initState() {
@@ -39,7 +40,12 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
   Future<void> _initializeSession() async {
     _isOtpFlow = widget.mode == 'otp';
+    final String requestedEmail = widget.email?.trim() ?? '';
+    if (_isOtpFlow && requestedEmail.isNotEmpty) {
+      _otpRequestedEmail = requestedEmail;
+    }
     if (!isSupabaseInitialized()) {
+      if (!mounted) return;
       setState(() {
         _userEmail = widget.email ?? _emailController.text.trim();
         _sessionInitialized = true;
@@ -55,6 +61,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
         widget.refreshToken == null) {
       _isOtpFlow = true;
     }
+    if (!mounted) return;
     setState(() {
       _userEmail = user?.email ?? widget.email ?? _emailController.text.trim();
       _sessionInitialized = true;
@@ -96,34 +103,30 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     try {
       await AuthService().requestPasswordResetOtp(email);
       if (!mounted) return;
+      setState(() => _otpRequestedEmail = email);
       _otpController.clear();
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('A 6-digit reset code was sent to $email.'),
-          duration: const Duration(seconds: 4),
+        const SnackBar(
+          content: Text(
+            'If an account exists for this email, a reset code will be sent.',
+          ),
+          duration: Duration(seconds: 4),
         ),
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      final String error = e.toString().toLowerCase();
-      String message = 'Could not send OTP: ${e.toString()}';
-      if (error.contains('no account found') ||
-          error.contains('user-not-found')) {
-        message = 'No account found with this email address.';
-      } else if (error.contains('invalid email') ||
-          error.contains('invalid-email')) {
-        message = 'Please enter a valid email address.';
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not start the reset request. Please try again.'),
+        ),
+      );
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _verifyOtp() async {
-    final String email = _emailController.text.trim();
+    final String email = _otpRequestedEmail ?? _emailController.text.trim();
     final String otp = _otpController.text.trim();
     if (email.isEmpty || otp.length != 6) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -155,18 +158,13 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
           content: Text('OTP verified. You can set a new password.'),
         ),
       );
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
-      final String error = e.toString().toLowerCase();
-      String message = 'OTP verification failed: ${e.toString()}';
-      if (error.contains('no otp found') ||
-          error.contains('invalid otp') ||
-          error.contains('expired')) {
-        message = 'Invalid or expired OTP. Please request a new code.';
-      }
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not verify the reset code. Please try again.'),
+        ),
+      );
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -193,14 +191,14 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
     try {
       if (_isOtpFlow) {
-        final String otp = _verifiedOtp ?? _otpController.text.trim();
-        if (otp.isEmpty) {
+        final String? otp = _verifiedOtp;
+        if (!_otpVerified || otp == null || _otpRequestedEmail == null) {
           throw Exception(
             'OTP is missing. Please verify your reset code again.',
           );
         }
         await AuthService().resetPasswordWithOtp(
-          email: _emailController.text.trim(),
+          email: _otpRequestedEmail!,
           otp: otp,
           newPassword: newPassword,
         );
@@ -230,11 +228,16 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       if (!mounted) return;
       String errorMessage = 'Failed to reset password';
 
-      if (e.toString().contains('token') || e.toString().contains('expired')) {
+      final String error = e.toString().toLowerCase();
+      if (!_isOtpFlow &&
+          (error.contains('token') || error.contains('expired'))) {
         errorMessage =
             'This password reset link has expired or is invalid. Please request a new one.';
+      } else if (_isOtpFlow) {
+        errorMessage =
+            'Could not reset the password with this code. If it was already used or expired, request a new code and try again.';
       } else {
-        errorMessage = 'Failed to reset password: ${e.toString()}';
+        errorMessage = 'Unable to reset the password. Please try again later.';
       }
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -309,14 +312,36 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                 if (_isOtpFlow && !_otpVerified) ...[
                   TextFormField(
                     controller: _emailController,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Email',
                       hintText: 'name@example.com',
                       prefixIcon: Icon(Icons.email_outlined),
+                      helperText: _otpRequestedEmail == null
+                          ? null
+                          : 'If an account exists for this address, a reset code will be sent.',
                     ),
-                    enabled: !_isLoading,
+                    enabled: !_isLoading && _otpRequestedEmail == null,
                   ),
                   const SizedBox(height: 12),
+                  if (_otpRequestedEmail != null)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: _isLoading
+                            ? null
+                            : () {
+                                _otpController.clear();
+                                _passwordController.clear();
+                                _confirmPasswordController.clear();
+                                setState(() {
+                                  _otpRequestedEmail = null;
+                                  _otpVerified = false;
+                                  _verifiedOtp = null;
+                                });
+                              },
+                        child: const Text('Change email'),
+                      ),
+                    ),
                   TextFormField(
                     controller: _otpController,
                     keyboardType: TextInputType.number,
@@ -335,7 +360,11 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                       Expanded(
                         child: OutlinedButton(
                           onPressed: _isLoading ? null : _requestOtp,
-                          child: const Text('Send OTP'),
+                          child: Text(
+                            _otpRequestedEmail == null
+                                ? 'Send OTP'
+                                : 'Resend OTP',
+                          ),
                         ),
                       ),
                       const SizedBox(width: 12),
@@ -355,7 +384,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                     obscureText: _obscurePassword,
                     decoration: InputDecoration(
                       labelText: 'New Password',
-                      hintText: 'Enter your new password',
+                      hintText: 'Use at least 12 characters',
                       prefixIcon: const Icon(Icons.lock_outline),
                       suffixIcon: IconButton(
                         icon: Icon(
@@ -371,7 +400,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                       ),
                     ),
                     validator: (value) =>
-                        Validators.password(value, minLength: 6),
+                        Validators.password(value, minLength: 12),
                     enabled: !_isLoading,
                   ),
                   const SizedBox(height: 16),

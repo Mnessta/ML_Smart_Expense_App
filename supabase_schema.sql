@@ -11,7 +11,8 @@ create extension if not exists pg_net;
 create table public.expenses (
   id uuid primary key default gen_random_uuid(),
   user_id uuid,                 -- supabase auth user id
-  amount numeric not null,
+  amount numeric not null
+    constraint expenses_amount_range_check check (amount > 0 and amount <= 999999999),
   category text not null,
   payment text,
   note text,
@@ -25,7 +26,11 @@ create table public.budgets (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null,
   category text not null,
-  limit_amount numeric not null,
+  limit_amount numeric not null
+    constraint budgets_limit_positive_check check (
+      limit_amount > 0
+      and limit_amount::text not in ('NaN', 'Infinity', '-Infinity')
+    ),
   period_start date not null,
   period_end date not null,
   created_at timestamptz default now()
@@ -33,7 +38,7 @@ create table public.budgets (
 
 -- Finance table for dashboard values
 create table public.finance (
-  id integer primary key default 1,
+  id integer not null default 1,
   balance numeric not null default 0,
   daily_spending numeric not null default 0,
   savings numeric not null default 0,
@@ -46,6 +51,9 @@ create index idx_expenses_user_id on public.expenses(user_id);
 create index idx_expenses_created_at on public.expenses(created_at);
 create index idx_budgets_user_id on public.budgets(user_id);
 create index idx_finance_user_id on public.finance(user_id);
+create unique index finance_user_id_id_key
+  on public.finance(user_id, id)
+  where user_id is not null;
 
 -- Enable Row Level Security (RLS)
 alter table public.expenses enable row level security;
@@ -66,7 +74,8 @@ create policy "Users can insert own expenses"
 -- Allow users to update their own expenses
 create policy "Users can update own expenses"
   on public.expenses for update
-  using (auth.uid() = user_id);
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
 
 -- Allow users to delete their own expenses
 create policy "Users can delete own expenses"
@@ -87,28 +96,32 @@ create policy "Users can insert own budgets"
 -- Allow users to update their own budgets
 create policy "Users can update own budgets"
   on public.budgets for update
-  using (auth.uid() = user_id);
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
 
 -- Allow users to delete their own budgets
 create policy "Users can delete own budgets"
   on public.budgets for delete
   using (auth.uid() = user_id);
 
--- RLS Policies for finance
--- Allow authenticated users to view finance data
-create policy "Users can view finance"
-  on public.finance for select
-  using (true);
+-- Finance rows are private to the authenticated owner. Legacy rows with no
+-- user_id remain inaccessible until their ownership is verified.
+create policy "Users can view own finance"
+  on public.finance for select to authenticated
+  using (auth.uid() = user_id);
 
--- Allow authenticated users to insert finance data
-create policy "Users can insert finance"
-  on public.finance for insert
-  with check (true);
+create policy "Users can insert own finance"
+  on public.finance for insert to authenticated
+  with check (auth.uid() = user_id);
 
--- Allow authenticated users to update finance data
-create policy "Users can update finance"
-  on public.finance for update
-  using (true);
+create policy "Users can update own finance"
+  on public.finance for update to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+create policy "Users can delete own finance"
+  on public.finance for delete to authenticated
+  using (auth.uid() = user_id);
 
 -- Password reset OTP table
 create table if not exists public.password_resets (
@@ -117,11 +130,17 @@ create table if not exists public.password_resets (
   otp_hash text not null,
   expires_at timestamptz not null,
   used boolean not null default false,
+  attempt_count integer not null default 0,
+  delivery_request_id bigint,
   created_at timestamptz not null default now()
 );
+alter table public.password_resets
+  add column if not exists delivery_request_id bigint;
 
 create index if not exists idx_password_resets_email on public.password_resets(email);
 create index if not exists idx_password_resets_expires_at on public.password_resets(expires_at);
+create index if not exists idx_password_resets_email_created_at
+  on public.password_resets(email, created_at desc);
 
 alter table public.password_resets enable row level security;
 
@@ -137,41 +156,26 @@ create or replace function public.request_password_reset_otp(p_email text)
 returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, extensions, public, auth, pg_temp
 as $$
 declare
   v_otp text;
+  v_random_bytes bytea;
   v_edge_url text;
   v_internal_secret text;
+  v_user_id uuid;
+  v_recent_requests integer;
+  v_reset_id uuid;
+  v_delivery_request_id bigint;
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_message constant text := 'If an account exists for that email, a reset code will be sent.';
 begin
-  if p_email is null or btrim(p_email) = '' then
-    raise exception 'Email is required.';
+  if v_email = '' then
+    return jsonb_build_object('success', true, 'message', v_message);
   end if;
 
-  if not exists (select 1 from auth.users where email = lower(btrim(p_email))) then
-    raise exception 'No account found for this email.';
-  end if;
-
-  v_otp := lpad((floor(random() * 1000000))::int::text, 6, '0');
-
-  update public.password_resets
-    set used = true
-    where email = lower(btrim(p_email)) and used = false;
-
-  insert into public.password_resets (email, otp_hash, expires_at, used)
-  values (
-    lower(btrim(p_email)),
-    crypt(v_otp, gen_salt('bf')),
-    now() + interval '10 minutes',
-    false
-  );
-
-  -- Deliver OTP by email via Edge Function + Resend (see supabase/functions/send-password-reset-otp).
-  -- 1) Deploy function and set secrets (RESEND_API_KEY, INTERNAL_OTP_MAIL_SECRET, OTP_FROM_EMAIL).
-  -- 2) Store matching URL + secret in Vault (SQL Editor), e.g.:
-  --    select vault.create_secret('https://YOUR_REF.supabase.co/functions/v1/send-password-reset-otp', 'otp_mail_edge_url');
-  --    select vault.create_secret('same-value-as-INTERNAL_OTP_MAIL_SECRET', 'otp_mail_internal_secret');
-  -- 3) Enable extension "pg_net" (Database → Extensions).
+  -- Check delivery configuration before looking up the account so its response
+  -- does not depend on whether the email is registered.
   begin
     select ds.decrypted_secret into v_edge_url
     from vault.decrypted_secrets ds
@@ -187,38 +191,81 @@ begin
        or length(btrim(v_edge_url)) = 0
        or v_internal_secret is null
        or length(btrim(v_internal_secret)) = 0 then
-      raise exception 'OTP email delivery is not configured. Add Vault secrets otp_mail_edge_url + otp_mail_internal_secret and deploy send-password-reset-otp.';
+      raise exception 'OTP email delivery is not configured.';
     end if;
 
-    -- Wrong URL (e.g. /auth/v1/recover) triggers Supabase Auth's link-based reset email, not our OTP.
-    if position('/auth/v1/' in lower(btrim(v_edge_url))) > 0 then
-      raise exception
-        'otp_mail_edge_url must be your Edge Function (.../functions/v1/send-password-reset-otp), not an Auth API URL.';
+    if position('/auth/v1/' in lower(btrim(v_edge_url))) > 0
+       or position('/functions/v1/' in lower(btrim(v_edge_url))) = 0 then
+      raise exception 'OTP email delivery is not configured.';
     end if;
-    if position('/functions/v1/' in lower(btrim(v_edge_url))) = 0 then
-      raise exception
-        'otp_mail_edge_url must include /functions/v1/ (deploy send-password-reset-otp first).';
-    end if;
+  exception
+    when undefined_table or undefined_function then
+      raise exception 'Password reset is temporarily unavailable. Please try again later.';
+  end;
 
-    perform net.http_post(
+  select u.id into v_user_id
+  from auth.users u
+  where lower(u.email) = v_email
+  limit 1
+  for update;
+
+  if v_user_id is null then
+    return jsonb_build_object('success', true, 'message', v_message);
+  end if;
+
+  select count(*) into v_recent_requests
+  from public.password_resets r
+  where r.email = v_email
+    and r.created_at >= now() - interval '1 hour';
+
+  if v_recent_requests >= 3 then
+    return jsonb_build_object('success', true, 'message', v_message);
+  end if;
+
+  v_random_bytes := gen_random_bytes(4);
+  v_otp := lpad((
+    (
+      get_byte(v_random_bytes, 0)::bigint * 16777216
+      + get_byte(v_random_bytes, 1)::bigint * 65536
+      + get_byte(v_random_bytes, 2)::bigint * 256
+      + get_byte(v_random_bytes, 3)::bigint
+    ) % 1000000
+  )::text, 6, '0');
+
+  update public.password_resets
+    set used = true
+    where email = v_email and used = false;
+
+  insert into public.password_resets (email, otp_hash, expires_at, used)
+  values (
+    v_email,
+    crypt(v_otp, gen_salt('bf', 12)),
+    now() + interval '10 minutes',
+    false
+  )
+  returning id into v_reset_id;
+
+  begin
+    v_delivery_request_id := net.http_post(
       url := btrim(v_edge_url),
       headers := jsonb_build_object(
         'Content-Type', 'application/json',
         'x-internal-secret', btrim(v_internal_secret)
       ),
-      body := jsonb_build_object(
-        'email', lower(btrim(p_email)),
-        'otp', v_otp
-      )
+      body := jsonb_build_object('email', v_email, 'otp', v_otp)
     );
-
-    return jsonb_build_object('success', true, 'message', 'OTP sent.');
+    if v_delivery_request_id is null then
+      raise exception 'OTP email could not be queued.';
+    end if;
+    update public.password_resets
+      set delivery_request_id = v_delivery_request_id
+      where id = v_reset_id;
   exception
-    when undefined_table then
-      raise exception 'OTP email delivery is not configured: install pg_net and deploy send-password-reset-otp.';
-    when undefined_function then
-      raise exception 'OTP email delivery is not configured: install pg_net and deploy send-password-reset-otp.';
+    when undefined_table or undefined_function then
+      raise exception 'Password reset is temporarily unavailable. Please try again later.';
   end;
+
+  return jsonb_build_object('success', true, 'message', v_message);
 end;
 $$;
 
@@ -226,88 +273,112 @@ create or replace function public.verify_password_reset_otp(p_email text, p_otp 
 returns jsonb
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, extensions, public, auth, pg_temp
 as $$
 declare
   v_row public.password_resets%rowtype;
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_attempt_count integer;
+  v_message constant text := 'Invalid or expired reset code.';
 begin
   select *
   into v_row
   from public.password_resets
-  where email = lower(btrim(p_email))
+  where email = v_email
     and used = false
-  order by created_at desc
-  limit 1;
+  order by created_at desc, id desc
+  limit 1
+  for update;
 
-  if v_row.id is null then
-    return jsonb_build_object('success', false, 'verified', false, 'message', 'No OTP found.');
+  if not found then
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
   end if;
 
-  if v_row.expires_at < now() then
-    return jsonb_build_object('success', false, 'verified', false, 'message', 'OTP expired.');
+  if v_row.expires_at <= now() or v_row.attempt_count >= 5 then
+    update public.password_resets set used = true where id = v_row.id;
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
   end if;
 
-  if crypt(p_otp, v_row.otp_hash) <> v_row.otp_hash then
-    return jsonb_build_object('success', false, 'verified', false, 'message', 'Invalid OTP.');
+  if p_otp is null
+     or p_otp !~ '^[0-9]{6}$'
+     or crypt(p_otp, v_row.otp_hash) <> v_row.otp_hash then
+    v_attempt_count := v_row.attempt_count + 1;
+    update public.password_resets
+      set attempt_count = v_attempt_count,
+          used = (v_attempt_count >= 5)
+      where id = v_row.id;
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
   end if;
 
   return jsonb_build_object('success', true, 'verified', true);
 end;
 $$;
 
-create or replace function public.reset_password_with_otp(
+drop function if exists public.reset_password_with_otp(text, text, text);
+
+create or replace function public.claim_password_reset_otp(
   p_email text,
-  p_otp text,
-  p_new_password text
+  p_otp text
 )
-returns jsonb
+returns uuid
 language plpgsql
 security definer
-set search_path = public
+set search_path = pg_catalog, extensions, public, auth, pg_temp
 as $$
 declare
   v_row public.password_resets%rowtype;
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_attempt_count integer;
+  v_user_id uuid;
 begin
   select *
   into v_row
   from public.password_resets
-  where email = lower(btrim(p_email))
+  where email = v_email
     and used = false
-  order by created_at desc
-  limit 1;
+  order by created_at desc, id desc
+  limit 1
+  for update;
 
-  if v_row.id is null then
-    raise exception 'No active OTP found.';
+  if not found then
+    return null;
   end if;
 
-  if v_row.expires_at < now() then
-    raise exception 'OTP expired.';
+  if v_row.expires_at <= now() or v_row.attempt_count >= 5 then
+    update public.password_resets set used = true where id = v_row.id;
+    return null;
   end if;
 
-  if crypt(p_otp, v_row.otp_hash) <> v_row.otp_hash then
-    raise exception 'Invalid OTP.';
+  if p_otp is null
+     or p_otp !~ '^[0-9]{6}$'
+     or crypt(p_otp, v_row.otp_hash) <> v_row.otp_hash then
+    v_attempt_count := v_row.attempt_count + 1;
+    update public.password_resets
+      set attempt_count = v_attempt_count,
+          used = (v_attempt_count >= 5)
+      where id = v_row.id;
+    return null;
   end if;
-
-  if p_new_password is null or length(p_new_password) < 6 then
-    raise exception 'Password must be at least 6 characters.';
-  end if;
-
-  update auth.users
-    set encrypted_password = crypt(p_new_password, gen_salt('bf')),
-        updated_at = now()
-    where email = lower(btrim(p_email));
 
   update public.password_resets
     set used = true
     where id = v_row.id;
 
-  return jsonb_build_object('success', true, 'message', 'Password reset successful.');
+  select u.id into v_user_id
+  from auth.users u
+  where lower(u.email) = v_email
+  limit 1;
+
+  return v_user_id;
 end;
 $$;
 
+revoke all on function public.request_password_reset_otp(text) from public;
+revoke all on function public.verify_password_reset_otp(text, text) from public;
+revoke all on function public.claim_password_reset_otp(text, text) from public, anon, authenticated;
 grant execute on function public.request_password_reset_otp(text) to anon, authenticated;
 grant execute on function public.verify_password_reset_otp(text, text) to anon, authenticated;
-grant execute on function public.reset_password_with_otp(text, text, text) to anon, authenticated;
+grant execute on function public.claim_password_reset_otp(text, text) to service_role;
 
 
 

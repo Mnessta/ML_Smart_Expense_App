@@ -878,6 +878,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             .from('finance')
                             .select()
                             .eq('id', 1)
+                            .eq('user_id', user.id)
                             .maybeSingle();
 
                         if (financeData != null) {

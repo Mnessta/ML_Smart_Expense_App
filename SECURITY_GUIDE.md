@@ -5,10 +5,10 @@ This guide covers all security measures to protect your app's data.
 ## ✅ Already Implemented
 
 ### 1. **Supabase Row Level Security (RLS)**
-- ✅ Enabled on all tables (`expenses`, `budgets`)
+- ✅ Enabled on financial tables (`expenses`, `budgets`, `finance`)
 - ✅ Users can only access their own data
 - ✅ Policies enforce user isolation at database level
-- **Status**: Your `supabase_schema.sql` already includes RLS policies
+- **Status**: The schema now scopes `expenses`, `budgets`, and `finance` to the authenticated owner. Existing projects must apply `supabase/admin_setup.sql` after taking a backup.
 
 ### 2. **Authentication**
 - ✅ Supabase handles password hashing (bcrypt)
@@ -21,11 +21,22 @@ This guide covers all security measures to protect your app's data.
 - ✅ Encrypted data in transit
 
 ### 4. **Input Validation**
-- ✅ Password length validation (min 6 characters)
+- ✅ Password-reset forms and the custom reset RPC require at least 12 characters
 - ✅ Email format validation
 - ✅ Basic input sanitization
 
 ---
+
+## Verified Security Hardening
+
+- Finance RLS is owner-scoped for reads, inserts, updates, and deletes. Existing finance records with `NULL` owners are preserved and are not assigned to a user automatically; admins can inspect them for a separately verified reconciliation.
+- The finance table uses `(user_id, id)` uniqueness for owned rows so each user can retain the app's `id = 1` convention. The Flutter restore query filters by both the row id and the authenticated user id.
+- OTP reset requests return the same response for registered and unregistered addresses. The database uses cryptographically generated codes, permits at most three requests per email per hour, and locks a code after five incorrect attempts. Expired and invalid codes return a uniform response. This throttle is email-keyed; it does not provide source-IP rate limiting.
+- Reset passwords require 12 characters in both the Flutter flow and the custom reset RPC. Set the Supabase Auth password minimum to 12 in the project dashboard to enforce the same requirement on native Auth recovery endpoints.
+- Expense values and budget limits have database checks. Existing rows are preserved when the migration adds `NOT VALID` constraints; review any invalid legacy amounts before validating the checks.
+- Admin CSV exports prefix spreadsheet formula-like values to prevent formula injection.
+
+Before applying `supabase/admin_setup.sql` to an existing project, take a database backup/export and inspect finance rows without an owner. Never infer ownership from the singleton `id = 1`.
 
 ## 🛡️ Recommended Security Enhancements
 
@@ -157,7 +168,8 @@ Add fingerprint/Face ID for app access.
 - [ ] Implement secure logout (wipe sensitive data)
 
 ### Authentication
-- [x] Password validation (min length)
+- [x] Password-reset validation (12-character minimum)
+- [ ] Set Supabase Auth minimum password length to 12 in the project dashboard
 - [ ] Add password strength requirements (optional)
 - [x] Secure password reset flow
 - [ ] Add 2FA/MFA (optional, advanced)
@@ -167,7 +179,8 @@ Add fingerprint/Face ID for app access.
 - [x] HTTPS enforced (Supabase default)
 - [ ] Certificate pinning (optional, advanced)
 - [x] Input validation on all forms
-- [ ] Rate limiting (Supabase handles this)
+- [x] Per-email throttling for custom OTP requests
+- [ ] Configure source-IP rate limiting for public API endpoints
 
 ### Code Security
 - [ ] Enable ProGuard/R8 (Android)

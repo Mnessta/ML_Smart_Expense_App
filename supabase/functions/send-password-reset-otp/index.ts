@@ -1,9 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { isAuthorizedInternalRequest } from "../_shared/otp_security.mjs";
 
 const INTERNAL_SECRET = Deno.env.get("INTERNAL_OTP_MAIL_SECRET");
 const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
-const FROM_EMAIL =
-  Deno.env.get("OTP_FROM_EMAIL") ?? "ML Smart Expense <onboarding@resend.dev>";
+const FROM_EMAIL = Deno.env.get("OTP_FROM_EMAIL");
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -18,13 +18,13 @@ Deno.serve(async (req: Request) => {
   }
 
   const incomingSecret = req.headers.get("x-internal-secret");
-  if (!INTERNAL_SECRET || incomingSecret !== INTERNAL_SECRET) {
+  if (!isAuthorizedInternalRequest(INTERNAL_SECRET, incomingSecret)) {
     return jsonResponse({ error: "Unauthorized" }, 401);
   }
 
-  if (!RESEND_API_KEY) {
+  if (!RESEND_API_KEY || !FROM_EMAIL) {
     return jsonResponse(
-      { error: "RESEND_API_KEY is not set on the Edge Function" },
+      { error: "Email delivery is not configured" },
       500,
     );
   }
@@ -39,32 +39,39 @@ Deno.serve(async (req: Request) => {
   const email = typeof payload.email === "string" ? payload.email.trim() : "";
   const otp = typeof payload.otp === "string" ? payload.otp.trim() : "";
 
-  if (!email || !email.includes("@") || !/^\d{6}$/.test(otp)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(otp)) {
     return jsonResponse({ error: "Missing or invalid email or otp" }, 400);
   }
 
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${RESEND_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: FROM_EMAIL,
-      to: [email],
-      subject: "Your password reset code",
-      html: `<p>Your password reset code is: <strong>${otp}</strong></p><p>This code will expire in 10 minutes.</p><p>If you did not request this, you can ignore this email.</p>`,
-    }),
-  });
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: FROM_EMAIL,
+        to: [email],
+        subject: "Your password reset code",
+        html: `<p>Your password reset code is: <strong>${otp}</strong></p><p>This code will expire in 10 minutes.</p><p>If you did not request this, you can ignore this email.</p>`,
+      }),
+    });
 
-  if (!res.ok) {
-    const errText = await res.text();
-    console.error("Resend error:", res.status, errText);
-    return jsonResponse(
-      { error: "Failed to send email", detail: errText },
-      502,
-    );
+    if (!res.ok) {
+      console.error("Resend rejected an OTP email:", res.status);
+      return jsonResponse({ error: "Email delivery failed" }, 502);
+    }
+
+    const result = await res.json();
+    if (typeof result?.id !== "string" || result.id.length === 0) {
+      console.error("Resend returned an invalid success response.");
+      return jsonResponse({ error: "Email delivery could not be confirmed" }, 502);
+    }
+
+    return jsonResponse({ ok: true, deliveryId: result.id });
+  } catch {
+    console.error("Resend request failed before delivery was confirmed.");
+    return jsonResponse({ error: "Email delivery failed" }, 502);
   }
-
-  return jsonResponse({ ok: true });
 });
