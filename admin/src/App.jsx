@@ -105,6 +105,7 @@ export default function App() {
   const [activePage, setActivePage] = useState('Overview')
   const [toasts, setToasts] = useState([])
   const [identity, setIdentity] = useState(null)
+  const [lastUpdated, setLastUpdated] = useState(() => new Date())
   const deniedRef = useRef(false)
 
   const notify = useCallback((message, type = 'success') => {
@@ -113,6 +114,7 @@ export default function App() {
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), 4500)
   }, [])
   const dismiss = useCallback((id) => setToasts((current) => current.filter((item) => item.id !== id)), [])
+  const updateLastUpdated = useCallback(() => setLastUpdated(new Date()), [])
 
   const validateSession = useCallback(async (session) => {
     if (!session) {
@@ -203,12 +205,14 @@ export default function App() {
   const current = navigation.find((item) => item.title === activePage) ?? navigation[0]
   const Page = current.page
   return (
-    <div className="min-h-screen md:flex">
-      <aside className="sidebar-shell fixed bottom-0 left-0 right-0 z-30 flex h-[4.5rem] flex-row items-center justify-around border-t border-white/80 bg-white/85 px-2 backdrop-blur-xl md:sticky md:top-0 md:h-screen md:w-[5.5rem] md:flex-col md:justify-start md:gap-3 md:border-r md:border-t-0 md:px-3 md:py-5">
-        <a href="#" aria-label="Expense admin home" className="mb-2 hidden h-11 w-11 place-items-center rounded-2xl bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white shadow md:grid">
-          <BarChart3 size={20} />
+    <div className="admin-app min-h-screen md:flex">
+      <aside className="admin-sidebar fixed bottom-0 left-0 right-0 z-30 flex h-[4.5rem] flex-row items-center justify-around border-t px-2 md:sticky md:top-0 md:h-screen md:w-60 md:shrink-0 md:flex-col md:items-stretch md:justify-start md:gap-1 md:border-r md:border-t-0 md:px-3 md:py-5">
+        <a href="#" aria-label="ML Smart Expense admin home" className="admin-brand hidden items-center gap-3 px-3 pb-7 md:flex">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-sky-500 text-white"><BarChart3 size={19} /></span>
+          <span className="min-w-0"><span className="block truncate text-sm font-semibold">ML Smart Expense</span><span className="mt-0.5 block text-[10px] font-medium uppercase tracking-[.16em]">Admin workspace</span></span>
         </a>
-        {navigation.map(({ title, icon: Icon }) => (
+        <p className="admin-nav-label hidden px-3 pb-2 md:block">Workspace</p>
+        {navigation.slice(0, 3).map(({ title, icon: Icon }) => (
           <button
             key={title}
             type="button"
@@ -218,25 +222,59 @@ export default function App() {
             onClick={() => setActivePage(title)}
             className={`nav-icon ${activePage === title ? 'nav-icon-active' : ''}`}
           >
-            <Icon size={20} aria-hidden="true" />
-            <span className="nav-tooltip">{title}</span>
+            <Icon size={18} aria-hidden="true" />
+            <span>{title === 'Members' ? 'Accounts' : title === 'Flagged items' ? 'Flagged items' : title}</span>
+          </button>
+        ))}
+        <p className="admin-nav-label hidden px-3 pb-2 pt-6 md:block">Analytics</p>
+        {navigation.slice(3, 5).map(({ title, icon: Icon }) => (
+          <button
+            key={title}
+            type="button"
+            title={title}
+            aria-label={title}
+            aria-current={activePage === title ? 'page' : undefined}
+            onClick={() => setActivePage(title)}
+            className={`nav-icon ${activePage === title ? 'nav-icon-active' : ''}`}
+          >
+            <Icon size={18} aria-hidden="true" />
+            <span>{title === 'Data & reports' ? 'Reports' : title}</span>
           </button>
         ))}
         <div className="hidden flex-1 md:block" />
-        <div className="hidden items-center gap-2 md:flex" title={identity?.email}>
-          <Avatar email={identity?.email} size="sm" />
-        </div>
+        <button
+          type="button"
+          title="Settings"
+          aria-label="Settings"
+          aria-current={activePage === 'Settings' ? 'page' : undefined}
+          onClick={() => setActivePage('Settings')}
+          className={`nav-icon ${activePage === 'Settings' ? 'nav-icon-active' : ''}`}
+        >
+          <Settings size={18} aria-hidden="true" /><span>Settings</span>
+        </button>
         <button type="button" title="Sign out" aria-label="Sign out" onClick={signOut} className="nav-icon">
-          <LogOut size={20} aria-hidden="true" />
-          <span className="nav-tooltip">Sign out</span>
+          <LogOut size={18} aria-hidden="true" /><span>Sign out</span>
         </button>
       </aside>
-      <main className="min-w-0 flex-1 px-4 pb-24 pt-6 md:px-8 md:pb-10 md:pt-8">
-        <div className="mx-auto max-w-[1480px]">
+      <main className="admin-main min-w-0 flex-1 px-4 pb-24 pt-4 md:px-7 md:pb-8 md:pt-5">
+        <div className="mx-auto max-w-[1600px]">
+          <header className="admin-topbar mb-6 flex min-h-12 items-center justify-between gap-4 border-b pb-4">
+            <div className="flex items-center gap-3">
+              <span className="grid h-9 w-9 place-items-center rounded-xl bg-sky-500/10 text-sky-400 md:hidden"><BarChart3 size={18} /></span>
+              <div><h1 className="text-lg font-semibold tracking-tight">{activePage}</h1><p className="admin-breadcrumb hidden text-xs sm:block">Administration <span>/</span> {activePage}</p></div>
+            </div>
+            <div className="flex items-center gap-3 sm:gap-5">
+              <div className="hidden text-right sm:block"><p className="admin-breadcrumb">Last updated</p><p className="text-xs font-medium">{lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p></div>
+              <div className="admin-profile flex items-center gap-2 rounded-xl border px-2 py-1.5" title={identity?.email}>
+                <Avatar email={identity?.email} size="sm" />
+                <span className="hidden max-w-36 truncate text-xs sm:block">{identity?.email || 'Administrator'}</span>
+              </div>
+            </div>
+          </header>
           <AnimatePresence mode="wait">
             <motion.div key={activePage} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.18 }}>
               <Suspense fallback={<div className="grid gap-4 sm:grid-cols-2"><Skeleton className="h-36 rounded-3xl" /><Skeleton className="h-36 rounded-3xl" /><Skeleton className="h-36 rounded-3xl" /><Skeleton className="h-36 rounded-3xl" /></div>}>
-                <Page notify={notify} signOut={signOut} />
+                <Page notify={notify} signOut={signOut} navigate={setActivePage} onDataLoaded={updateLastUpdated} />
               </Suspense>
             </motion.div>
           </AnimatePresence>

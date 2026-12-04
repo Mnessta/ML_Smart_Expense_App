@@ -106,7 +106,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       setState(() => _otpRequestedEmail = email);
       _otpController.clear();
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
             'If an account exists for this email, a reset code will be sent.',
           ),
@@ -143,7 +143,11 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
       if (!mounted) return;
       if (!verified) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Invalid or expired OTP.')),
+          const SnackBar(
+            content: Text(
+              'The code is invalid, expired, or still being delivered. Try again shortly or request another code.',
+            ),
+          ),
         );
         return;
       }

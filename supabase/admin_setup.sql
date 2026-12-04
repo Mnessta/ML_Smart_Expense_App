@@ -14,7 +14,7 @@ returns boolean
 language sql
 stable
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
   select exists (
     select 1 from public.admins a where a.user_id = (select auth.uid())
@@ -60,6 +60,33 @@ begin
         limit_amount > 0
         and limit_amount::text not in ('NaN', 'Infinity', '-Infinity')
       ) not valid;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.finance'::regclass
+      and conname = 'finance_balance_finite_check'
+  ) then
+    alter table public.finance
+      add constraint finance_balance_finite_check
+      check (balance::text not in ('NaN', 'Infinity', '-Infinity')) not valid;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.finance'::regclass
+      and conname = 'finance_daily_spending_finite_check'
+  ) then
+    alter table public.finance
+      add constraint finance_daily_spending_finite_check
+      check (daily_spending::text not in ('NaN', 'Infinity', '-Infinity')) not valid;
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conrelid = 'public.finance'::regclass
+      and conname = 'finance_savings_finite_check'
+  ) then
+    alter table public.finance
+      add constraint finance_savings_finite_check
+      check (savings::text not in ('NaN', 'Infinity', '-Infinity')) not valid;
   end if;
 end;
 $$;
@@ -130,6 +157,16 @@ alter table public.password_resets
   alter column attempt_count set not null;
 alter table public.password_resets
   add column if not exists delivery_request_id bigint;
+alter table public.password_resets enable row level security;
+drop policy if exists "No direct access to password_resets"
+  on public.password_resets;
+create policy "No direct access to password_resets"
+  on public.password_resets
+  for all
+  using (false)
+  with check (false);
+revoke all on table public.password_resets
+  from public, anon, authenticated, service_role;
 create index if not exists idx_password_resets_email_created_at
   on public.password_resets(email, created_at desc);
 
@@ -146,7 +183,7 @@ create or replace function public.add_admin(p_email text)
 returns void
 language plpgsql
 security definer
-set search_path = public, auth, pg_temp
+set search_path = pg_catalog, public, auth, pg_temp
 as $$
 declare
   target_user_id uuid;
@@ -182,7 +219,7 @@ create or replace function public.admin_users(
 returns table(id uuid, email text, created_at timestamptz, expense_count bigint, total numeric)
 language plpgsql
 security definer
-set search_path = public, auth, pg_temp
+set search_path = pg_catalog, public, auth, pg_temp
 as $$
 begin
   if not coalesce(public.is_admin(), false) then
@@ -208,7 +245,7 @@ create or replace function public.admin_user_count(p_search text default null)
 returns bigint
 language plpgsql
 security definer
-set search_path = public, auth, pg_temp
+set search_path = pg_catalog, public, auth, pg_temp
 as $$
 declare result bigint;
 begin
@@ -235,7 +272,7 @@ returns table(
 )
 language plpgsql
 security definer
-set search_path = public, auth, pg_temp
+set search_path = pg_catalog, public, auth, pg_temp
 as $$
 begin
   if not coalesce(public.is_admin(), false) then
@@ -262,7 +299,7 @@ create or replace function public.admin_expense_days(p_year integer, p_month int
 returns table(day integer, expense_count bigint)
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   if not coalesce(public.is_admin(), false) then
@@ -286,7 +323,7 @@ create or replace function public.admin_expense_months(
 returns jsonb
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   row_count bigint;
@@ -336,7 +373,7 @@ create or replace function public.admin_expenses_page(
 returns jsonb
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   row_count bigint;
@@ -390,7 +427,7 @@ create or replace function public.admin_expense_categories()
 returns table(category text, expense_count bigint)
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   if not coalesce(public.is_admin(), false) then
@@ -415,7 +452,7 @@ returns table(
 )
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   if not coalesce(public.is_admin(), false) then
@@ -438,7 +475,7 @@ create or replace function public.admin_member_categories(p_user_id uuid)
 returns table(category text, amount numeric, expense_count bigint)
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   if not coalesce(public.is_admin(), false) then
@@ -465,7 +502,7 @@ returns table(
 )
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   if not coalesce(public.is_admin(), false) then
@@ -495,7 +532,7 @@ create or replace function public.admin_budgets_page(
 returns jsonb
 language plpgsql
 security definer
-set search_path = public, auth, pg_temp
+set search_path = pg_catalog, public, auth, pg_temp
 as $$
 declare
   row_count bigint;
@@ -543,7 +580,7 @@ create or replace function public.admin_list(
 returns jsonb
 language plpgsql
 security definer
-set search_path = public, auth, pg_temp
+set search_path = pg_catalog, public, auth, pg_temp
 as $$
 declare
   row_count bigint;
@@ -571,7 +608,7 @@ create or replace function public.admin_set_user_flag(p_user_id uuid, p_flagged 
 returns void
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   if not coalesce(public.is_admin(), false) then
@@ -598,6 +635,7 @@ declare
   v_otp text;
   v_random_bytes bytea;
   v_edge_url text;
+  v_expected_edge_url constant text := 'https://wqprcibamipkzjstkuaj.supabase.co/functions/v1/send-password-reset-otp';
   v_internal_secret text;
   v_user_id uuid;
   v_recent_requests integer;
@@ -625,8 +663,7 @@ begin
        or length(btrim(v_edge_url)) = 0
        or v_internal_secret is null
        or length(btrim(v_internal_secret)) = 0
-       or position('/auth/v1/' in lower(btrim(v_edge_url))) > 0
-       or position('/functions/v1/' in lower(btrim(v_edge_url))) = 0 then
+       or lower(btrim(v_edge_url)) <> lower(v_expected_edge_url) then
       raise exception 'OTP email delivery is not configured.';
     end if;
   exception
@@ -700,6 +737,27 @@ begin
 end;
 $$;
 
+create or replace function public.password_reset_delivery_status(
+  p_request_id bigint
+)
+returns smallint
+language sql
+stable
+security definer
+set search_path = pg_catalog, net, pg_temp
+as $$
+  -- No response row means pg_net has not completed this request yet.
+  select case
+    when response.status_code = 200 and response.error_msg is null then 1
+    else -1
+  end::smallint
+  from net._http_response response
+  where response.id = p_request_id
+  limit 1;
+$$;
+revoke all on function public.password_reset_delivery_status(bigint)
+  from public, anon, authenticated;
+
 create or replace function public.verify_password_reset_otp(p_email text, p_otp text)
 returns jsonb
 language plpgsql
@@ -710,6 +768,7 @@ declare
   v_row public.password_resets%rowtype;
   v_email text := lower(btrim(coalesce(p_email, '')));
   v_attempt_count integer;
+  v_delivery_status smallint;
   v_message constant text := 'Invalid or expired reset code.';
 begin
   select *
@@ -725,6 +784,21 @@ begin
   end if;
 
   if v_row.expires_at <= now() or v_row.attempt_count >= 5 then
+    update public.password_resets set used = true where id = v_row.id;
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  end if;
+
+  if v_row.delivery_request_id is null then
+    update public.password_resets set used = true where id = v_row.id;
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  end if;
+
+  v_delivery_status := public.password_reset_delivery_status(
+    v_row.delivery_request_id
+  );
+  if v_delivery_status is null then
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  elsif v_delivery_status <> 1 then
     update public.password_resets set used = true where id = v_row.id;
     return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
   end if;
@@ -759,6 +833,7 @@ declare
   v_row public.password_resets%rowtype;
   v_email text := lower(btrim(coalesce(p_email, '')));
   v_attempt_count integer;
+  v_delivery_status smallint;
   v_user_id uuid;
 begin
   select *
@@ -774,6 +849,21 @@ begin
   end if;
 
   if v_row.expires_at <= now() or v_row.attempt_count >= 5 then
+    update public.password_resets set used = true where id = v_row.id;
+    return null;
+  end if;
+
+  if v_row.delivery_request_id is null then
+    update public.password_resets set used = true where id = v_row.id;
+    return null;
+  end if;
+
+  v_delivery_status := public.password_reset_delivery_status(
+    v_row.delivery_request_id
+  );
+  if v_delivery_status is null then
+    return null;
+  elsif v_delivery_status <> 1 then
     update public.password_resets set used = true where id = v_row.id;
     return null;
   end if;
@@ -815,6 +905,7 @@ revoke all on function public.admin_budgets_page(integer, integer, text) from pu
 revoke all on function public.admin_list(integer, integer) from public, anon;
 revoke all on function public.admin_set_user_flag(uuid, boolean) from public, anon;
 revoke all on function public.request_password_reset_otp(text) from public, anon, authenticated;
+revoke all on function public.password_reset_delivery_status(bigint) from public, anon, authenticated;
 revoke all on function public.verify_password_reset_otp(text, text) from public, anon, authenticated;
 revoke all on function public.claim_password_reset_otp(text, text) from public, anon, authenticated;
 

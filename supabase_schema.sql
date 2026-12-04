@@ -43,7 +43,13 @@ create table public.finance (
   daily_spending numeric not null default 0,
   savings numeric not null default 0,
   user_id uuid, -- Optional: can be null for global finance or linked to user
-  updated_at timestamptz default now()
+  updated_at timestamptz default now(),
+  constraint finance_balance_finite_check
+    check (balance::text not in ('NaN', 'Infinity', '-Infinity')),
+  constraint finance_daily_spending_finite_check
+    check (daily_spending::text not in ('NaN', 'Infinity', '-Infinity')),
+  constraint finance_savings_finite_check
+    check (savings::text not in ('NaN', 'Infinity', '-Infinity'))
 );
 
 -- Create indexes for better query performance
@@ -151,6 +157,8 @@ create policy "No direct access to password_resets"
   for all
   using (false)
   with check (false);
+revoke all on table public.password_resets
+  from public, anon, authenticated, service_role;
 
 create or replace function public.request_password_reset_otp(p_email text)
 returns jsonb
@@ -162,6 +170,7 @@ declare
   v_otp text;
   v_random_bytes bytea;
   v_edge_url text;
+  v_expected_edge_url constant text := 'https://wqprcibamipkzjstkuaj.supabase.co/functions/v1/send-password-reset-otp';
   v_internal_secret text;
   v_user_id uuid;
   v_recent_requests integer;
@@ -194,8 +203,7 @@ begin
       raise exception 'OTP email delivery is not configured.';
     end if;
 
-    if position('/auth/v1/' in lower(btrim(v_edge_url))) > 0
-       or position('/functions/v1/' in lower(btrim(v_edge_url))) = 0 then
+    if lower(btrim(v_edge_url)) <> lower(v_expected_edge_url) then
       raise exception 'OTP email delivery is not configured.';
     end if;
   exception
@@ -269,6 +277,27 @@ begin
 end;
 $$;
 
+create or replace function public.password_reset_delivery_status(
+  p_request_id bigint
+)
+returns smallint
+language sql
+stable
+security definer
+set search_path = pg_catalog, net, pg_temp
+as $$
+  -- No response row means pg_net has not completed this request yet.
+  select case
+    when response.status_code = 200 and response.error_msg is null then 1
+    else -1
+  end::smallint
+  from net._http_response response
+  where response.id = p_request_id
+  limit 1;
+$$;
+revoke all on function public.password_reset_delivery_status(bigint)
+  from public, anon, authenticated;
+
 create or replace function public.verify_password_reset_otp(p_email text, p_otp text)
 returns jsonb
 language plpgsql
@@ -279,6 +308,7 @@ declare
   v_row public.password_resets%rowtype;
   v_email text := lower(btrim(coalesce(p_email, '')));
   v_attempt_count integer;
+  v_delivery_status smallint;
   v_message constant text := 'Invalid or expired reset code.';
 begin
   select *
@@ -295,6 +325,21 @@ begin
   end if;
 
   if v_row.expires_at <= now() or v_row.attempt_count >= 5 then
+    update public.password_resets set used = true where id = v_row.id;
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  end if;
+
+  if v_row.delivery_request_id is null then
+    update public.password_resets set used = true where id = v_row.id;
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  end if;
+
+  v_delivery_status := public.password_reset_delivery_status(
+    v_row.delivery_request_id
+  );
+  if v_delivery_status is null then
+    return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
+  elsif v_delivery_status <> 1 then
     update public.password_resets set used = true where id = v_row.id;
     return jsonb_build_object('success', false, 'verified', false, 'message', v_message);
   end if;
@@ -329,6 +374,7 @@ declare
   v_row public.password_resets%rowtype;
   v_email text := lower(btrim(coalesce(p_email, '')));
   v_attempt_count integer;
+  v_delivery_status smallint;
   v_user_id uuid;
 begin
   select *
@@ -345,6 +391,21 @@ begin
   end if;
 
   if v_row.expires_at <= now() or v_row.attempt_count >= 5 then
+    update public.password_resets set used = true where id = v_row.id;
+    return null;
+  end if;
+
+  if v_row.delivery_request_id is null then
+    update public.password_resets set used = true where id = v_row.id;
+    return null;
+  end if;
+
+  v_delivery_status := public.password_reset_delivery_status(
+    v_row.delivery_request_id
+  );
+  if v_delivery_status is null then
+    return null;
+  elsif v_delivery_status <> 1 then
     update public.password_resets set used = true where id = v_row.id;
     return null;
   end if;
@@ -374,6 +435,7 @@ end;
 $$;
 
 revoke all on function public.request_password_reset_otp(text) from public;
+revoke all on function public.password_reset_delivery_status(bigint) from public, anon, authenticated;
 revoke all on function public.verify_password_reset_otp(text, text) from public;
 revoke all on function public.claim_password_reset_otp(text, text) from public, anon, authenticated;
 grant execute on function public.request_password_reset_otp(text) to anon, authenticated;

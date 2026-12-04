@@ -31,9 +31,11 @@ This guide covers all security measures to protect your app's data.
 
 - Finance RLS is owner-scoped for reads, inserts, updates, and deletes. Existing finance records with `NULL` owners are preserved and are not assigned to a user automatically; admins can inspect them for a separately verified reconciliation.
 - The finance table uses `(user_id, id)` uniqueness for owned rows so each user can retain the app's `id = 1` convention. The Flutter restore query filters by both the row id and the authenticated user id.
-- OTP reset requests return the same response for registered and unregistered addresses. The database uses cryptographically generated codes, permits at most three requests per email per hour, and locks a code after five incorrect attempts. Expired and invalid codes return a uniform response. This throttle is email-keyed; it does not provide source-IP rate limiting.
+- `password_resets` has RLS enabled, a deny-all policy, and no direct table grants to application roles; reset access is limited to the explicit RPC grants.
+- OTP reset requests return the same response for registered and unregistered addresses. The database uses cryptographically generated codes, permits at most three requests per email per hour, and locks a code after five incorrect attempts. Expired and invalid codes return a uniform response. This throttle is email-keyed; it does not provide source-IP rate limiting. Configure additional source-IP throttling at a trusted API gateway or WAF. Do not derive IP buckets from caller-supplied forwarding headers in the direct database RPC.
+- The Vault mail URL is checked against the exact expected HTTPS project host and function path before the internal secret is sent. OTP verification and final reset are gated on a successful `pg_net` HTTP response; failed delivery responses invalidate the code when checked, and pending deliveries do not consume OTP attempts.
 - Reset passwords require 12 characters in both the Flutter flow and the custom reset RPC. Set the Supabase Auth password minimum to 12 in the project dashboard to enforce the same requirement on native Auth recovery endpoints.
-- Expense values and budget limits have database checks. Existing rows are preserved when the migration adds `NOT VALID` constraints; review any invalid legacy amounts before validating the checks.
+- Expense values, budget limits, and finance numeric finiteness have database checks. Existing rows are preserved when the migration adds `NOT VALID` constraints; review legacy values before validating the checks.
 - Admin CSV exports prefix spreadsheet formula-like values to prevent formula injection.
 
 Before applying `supabase/admin_setup.sql` to an existing project, take a database backup/export and inspect finance rows without an owner. Never infer ownership from the singleton `id = 1`.
@@ -180,7 +182,7 @@ Add fingerprint/Face ID for app access.
 - [ ] Certificate pinning (optional, advanced)
 - [x] Input validation on all forms
 - [x] Per-email throttling for custom OTP requests
-- [ ] Configure source-IP rate limiting for public API endpoints
+- [ ] Configure source-IP rate limiting for public API endpoints at a trusted gateway/WAF
 
 ### Code Security
 - [ ] Enable ProGuard/R8 (Android)
